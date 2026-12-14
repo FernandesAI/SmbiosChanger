@@ -381,7 +381,107 @@ WaitForEnterKey(
 
 extern VOID SetSpoofedUUID(UINT8* UUID);
 extern VOID SetSpoofedSerials(CHAR16* SystemSerial, CHAR16* BiosSerial, CHAR16* BaseboardSerial, CHAR16* BaseboardModel, CHAR16* ProcessorSerial);
+extern VOID SetExtendedSpoofValues(const EXTENDED_SPOOF_VALUES* Values);
 extern VOID PatchAll(SMBIOS_STRUCTURE_TABLE* entry);
+
+static VOID
+ReadOriginalStageAValues(
+    IN SMBIOS_STRUCTURE_TABLE* Entry,
+    OUT EXTENDED_SPOOF_VALUES* Original
+)
+{
+    SMBIOS_STRUCTURE_POINTER_CUSTOM table;
+    UINTN i;
+
+    ZeroMem(Original, sizeof(*Original));
+    if (Entry == NULL) {
+        return;
+    }
+
+    table = FindTableByType(Entry, SMBIOS_TYPE_BIOS_INFORMATION, 0);
+    if (table.Raw != NULL && table.Type0 != NULL) {
+        if (table.Type0->Vendor != 0) {
+            ReadSmbiosString(table, table.Type0->Vendor, Original->BiosVendor, SPOOF_STRING_LENGTH);
+        }
+        if (table.Type0->BiosVersion != 0) {
+            ReadSmbiosString(table, table.Type0->BiosVersion, Original->BiosVersion, SPOOF_STRING_LENGTH);
+        }
+    }
+
+    table = FindTableByType(Entry, SMBIOS_TYPE_SYSTEM_ENCLOSURE, 0);
+    if (table.Raw != NULL && table.Type3 != NULL) {
+        if (table.Type3->SerialNumber != 0) {
+            ReadSmbiosString(table, table.Type3->SerialNumber, Original->ChassisSerial, SPOOF_STRING_LENGTH);
+        }
+        if (table.Type3->AssetTagNumber != 0) {
+            ReadSmbiosString(table, table.Type3->AssetTagNumber, Original->ChassisAssetTag, SPOOF_STRING_LENGTH);
+        }
+    }
+
+    for (i = 0; i < MAX_MEMORY_DEVICES; i++) {
+        table = FindTableByType(Entry, SMBIOS_TYPE_MEMORY_DEVICE, i);
+        if (table.Raw == NULL || table.Type17 == NULL) {
+            break;
+        }
+        if (table.Type17->SerialNumber != 0) {
+            ReadSmbiosString(table, table.Type17->SerialNumber, Original->MemoryDevices[i].Serial, SPOOF_STRING_LENGTH);
+        }
+        if (table.Type17->PartNumber != 0) {
+            ReadSmbiosString(table, table.Type17->PartNumber, Original->MemoryDevices[i].PartNumber, SPOOF_STRING_LENGTH);
+        }
+        if (table.Type17->Manufacturer != 0) {
+            ReadSmbiosString(table, table.Type17->Manufacturer, Original->MemoryDevices[i].Manufacturer, SPOOF_STRING_LENGTH);
+        }
+    }
+    Original->MemoryDeviceCount = (UINT32)i;
+}
+
+static VOID
+GenerateStageAValues(
+    OUT EXTENDED_SPOOF_VALUES* Values,
+    IN CONST EXTENDED_SPOOF_VALUES* Original
+)
+{
+    ZeroMem(Values, sizeof(*Values));
+
+    #if defined(SPOOF_CHASSIS_SERIAL) && SPOOF_CHASSIS_SERIAL
+    EfiGenerateRandomSerialMatchingFormat(Values->ChassisSerial, SPOOF_STRING_LENGTH, Original->ChassisSerial);
+    EfiGenerateRandomSerialMatchingFormat(Values->ChassisAssetTag, SPOOF_STRING_LENGTH, Original->ChassisAssetTag);
+    #endif
+
+    #if (defined(SPOOF_MEMORY_SERIAL) && SPOOF_MEMORY_SERIAL) || (defined(SPOOF_MEMORY_PART) && SPOOF_MEMORY_PART)
+    UINTN i;
+    Values->MemoryDeviceCount = Original->MemoryDeviceCount;
+    if (Values->MemoryDeviceCount > MAX_MEMORY_DEVICES) {
+        Values->MemoryDeviceCount = MAX_MEMORY_DEVICES;
+    }
+    for (i = 0; i < Values->MemoryDeviceCount; i++) {
+        #if defined(SPOOF_MEMORY_SERIAL) && SPOOF_MEMORY_SERIAL
+        EfiGenerateRandomSerialMatchingFormat(Values->MemoryDevices[i].Serial, SPOOF_STRING_LENGTH, Original->MemoryDevices[i].Serial);
+        #endif
+        #if defined(SPOOF_MEMORY_PART) && SPOOF_MEMORY_PART
+        EfiGenerateRandomSerialMatchingFormat(Values->MemoryDevices[i].PartNumber, SPOOF_STRING_LENGTH, Original->MemoryDevices[i].PartNumber);
+        EfiGenerateRandomSerialMatchingFormat(Values->MemoryDevices[i].Manufacturer, SPOOF_STRING_LENGTH, Original->MemoryDevices[i].Manufacturer);
+        #endif
+    }
+    #endif
+
+    #if defined(SPOOF_BIOS_VENDOR) && SPOOF_BIOS_VENDOR
+    EfiGenerateRandomSerialMatchingFormat(Values->BiosVendor, SPOOF_STRING_LENGTH, Original->BiosVendor);
+    EfiGenerateRandomSerialMatchingFormat(Values->BiosVersion, SPOOF_STRING_LENGTH, Original->BiosVersion);
+    #endif
+}
+
+static BOOLEAN
+IsExtendedSpoofEmpty(
+    IN CONST EXTENDED_SPOOF_VALUES* Values
+)
+{
+    EXTENDED_SPOOF_VALUES zero;
+
+    ZeroMem(&zero, sizeof(zero));
+    return (BOOLEAN)(CompareMem((VOID*)Values, &zero, sizeof(zero)) == 0);
+}
 
 EFI_STATUS
 EFIAPI
@@ -399,6 +499,8 @@ UefiMain(
     CHAR16 baseboardSerial[64];
     CHAR16 baseboardModel[64];
     CHAR16 processorSerial[64];
+    EXTENDED_SPOOF_VALUES extended;
+    EXTENDED_SPOOF_VALUES originalExtended;
     BOOLEAN loadedFromStorage = FALSE;
     BOOLEAN patchApplied = FALSE;
     
@@ -412,6 +514,8 @@ UefiMain(
     ZeroMem(baseboardSerial, sizeof(baseboardSerial));
     ZeroMem(baseboardModel, sizeof(baseboardModel));
     ZeroMem(processorSerial, sizeof(processorSerial));
+    ZeroMem(&extended, sizeof(extended));
+    ZeroMem(&originalExtended, sizeof(originalExtended));
     
     gST->ConOut->ClearScreen(gST->ConOut);
     
@@ -445,7 +549,7 @@ UefiMain(
     
     PrintStep(2, 6, L"Load stored profile", STEP_ACTIVE);
     #if defined(USE_NVRAM_PERSISTENCE) && USE_NVRAM_PERSISTENCE
-    status = EfiLoadSpoofFromNvram(uuid, systemSerial, biosSerial, baseboardSerial, baseboardModel, processorSerial);
+    status = EfiLoadSpoofFromNvram(uuid, systemSerial, biosSerial, baseboardSerial, baseboardModel, processorSerial, &extended);
     if (!EFI_ERROR(status)) {
         AnimateProgress(L"Loading NVRAM profile", 400000);
         loadedFromStorage = TRUE;
@@ -454,7 +558,7 @@ UefiMain(
     
     if (!loadedFromStorage) {
         #if defined(USE_DISK_PERSISTENCE) && USE_DISK_PERSISTENCE
-        status = EfiLoadSpoofFromDisk(uuid, systemSerial, biosSerial, baseboardSerial, baseboardModel, processorSerial);
+        status = EfiLoadSpoofFromDisk(uuid, systemSerial, biosSerial, baseboardSerial, baseboardModel, processorSerial, &extended);
         if (!EFI_ERROR(status)) {
             AnimateProgress(L"Loading disk profile", 400000);
             loadedFromStorage = TRUE;
@@ -506,6 +610,8 @@ UefiMain(
         if (table4.Raw != NULL && table4.Type4 != NULL && table4.Type4->SerialNumber != 0) {
             ReadSmbiosString(table4, table4.Type4->SerialNumber, originalProcessorSerial, 64);
         }
+
+        ReadOriginalStageAValues(smbiosEntry, &originalExtended);
     }
     
     PrintStep(3, 6, L"Prepare spoof values", STEP_ACTIVE);
@@ -523,14 +629,20 @@ UefiMain(
         #endif
         
         baseboardModel[0] = 0;
+        GenerateStageAValues(&extended, &originalExtended);
     } else {
         biosSerial[0] = 0;
+        if (IsExtendedSpoofEmpty(&extended)) {
+            // Profile written by an older version: regenerate missing Stage A values.
+            GenerateStageAValues(&extended, &originalExtended);
+        }
     }
     PrintStep(3, 6, L"Prepare spoof values", STEP_DONE);
     Delay(300000);
     
     SetSpoofedUUID(uuid);
     SetSpoofedSerials(systemSerial, biosSerial, baseboardSerial, NULL, processorSerial);
+    SetExtendedSpoofValues(&extended);
     
     PrintStep(4, 6, L"Patch SMBIOS tables", STEP_ACTIVE);
     PrintSection(L"APPLYING SMBIOS SPOOFS");
@@ -562,7 +674,7 @@ UefiMain(
     PrintStep(5, 6, L"Persist spoof profile", STEP_ACTIVE);
     if (!loadedFromStorage) {
         #if defined(USE_NVRAM_PERSISTENCE) && USE_NVRAM_PERSISTENCE
-        status = EfiSaveSpoofToNvram(uuid, systemSerial, biosSerial, baseboardSerial, baseboardModel, processorSerial);
+        status = EfiSaveSpoofToNvram(uuid, systemSerial, biosSerial, baseboardSerial, baseboardModel, processorSerial, &extended);
         if (!EFI_ERROR(status)) {
             AnimateProgress(L"Saving NVRAM profile", 350000);
         } else {
@@ -575,7 +687,7 @@ UefiMain(
         #endif
         
         #if defined(USE_DISK_PERSISTENCE) && USE_DISK_PERSISTENCE
-        status = EfiSaveSpoofToDisk(uuid, systemSerial, biosSerial, baseboardSerial, baseboardModel, processorSerial);
+        status = EfiSaveSpoofToDisk(uuid, systemSerial, biosSerial, baseboardSerial, baseboardModel, processorSerial, &extended);
         if (!EFI_ERROR(status)) {
             AnimateProgress(L"Saving disk profile", 350000);
         }
@@ -587,6 +699,7 @@ UefiMain(
     PrintStep(6, 6, L"Render final summary", STEP_ACTIVE);
     CHAR16 originalUuidText[40];
     CHAR16 spoofedUuidText[40];
+    UINTN i;
     FormatUUIDToString(originalUUID, originalUuidText, sizeof(originalUuidText) / sizeof(CHAR16));
     FormatUUIDToString(uuid, spoofedUuidText, sizeof(spoofedUuidText) / sizeof(CHAR16));
 
@@ -596,12 +709,26 @@ UefiMain(
     Print(L"Baseboard Serial : %s\n", ValueOrDash(originalBaseboardSerial));
     Print(L"Baseboard Model  : %s\n", ValueOrDash(originalBaseboardModel));
     Print(L"Processor Serial : %s\n", ValueOrDash(originalProcessorSerial));
+    Print(L"Chassis Serial   : %s\n", ValueOrDash(originalExtended.ChassisSerial));
+    Print(L"Chassis AssetTag : %s\n", ValueOrDash(originalExtended.ChassisAssetTag));
+    Print(L"BIOS Vendor      : %s\n", ValueOrDash(originalExtended.BiosVendor));
+    Print(L"BIOS Version     : %s\n", ValueOrDash(originalExtended.BiosVersion));
+    Print(L"Memory Devices   : %d\n", (UINTN)originalExtended.MemoryDeviceCount);
     PrintSectionAlways(L"SMBIOS SPOOF SUMMARY");
     Print(L"UUID             : %s\n", spoofedUuidText);
     Print(L"System Serial    : %s\n", ValueOrDash(systemSerial));
     Print(L"Baseboard Serial : %s\n", ValueOrDash(baseboardSerial));
     Print(L"Baseboard Model  : %s\n", ValueOrDash(baseboardModel));
     Print(L"Processor Serial : %s\n", ValueOrDash(processorSerial));
+    Print(L"Chassis Serial   : %s\n", ValueOrDash(extended.ChassisSerial));
+    Print(L"Chassis AssetTag : %s\n", ValueOrDash(extended.ChassisAssetTag));
+    Print(L"BIOS Vendor      : %s\n", ValueOrDash(extended.BiosVendor));
+    Print(L"BIOS Version     : %s\n", ValueOrDash(extended.BiosVersion));
+    for (i = 0; i < extended.MemoryDeviceCount; i++) {
+        Print(L"DIMM %d Serial    : %s\n", i, ValueOrDash(extended.MemoryDevices[i].Serial));
+        Print(L"DIMM %d Part      : %s\n", i, ValueOrDash(extended.MemoryDevices[i].PartNumber));
+        Print(L"DIMM %d Vendor    : %s\n", i, ValueOrDash(extended.MemoryDevices[i].Manufacturer));
+    }
     Print(L"\n");
     Delay(250000);
 
@@ -633,6 +760,8 @@ UefiMain(
                 processorSerial[0] = 0;
                 #endif
                 
+                GenerateStageAValues(&extended, &originalExtended);
+                
                 if (smbiosEntry != NULL) {
                     SMBIOS_STRUCTURE_POINTER_CUSTOM table = FindTableByType(smbiosEntry, SMBIOS_TYPE_BASEBOARD_INFORMATION, 0);
                     if (table.Raw != NULL && table.Type2 != NULL && table.Type2->ProductName != 0) {
@@ -646,6 +775,7 @@ UefiMain(
                 
                 SetSpoofedUUID(uuid);
                 SetSpoofedSerials(systemSerial, biosSerial, baseboardSerial, NULL, processorSerial);
+                SetExtendedSpoofValues(&extended);
                 
                 if (smbiosEntry != NULL) {
                     PatchAll(smbiosEntry);
@@ -655,14 +785,14 @@ UefiMain(
                     EfiModifySmbiosType1UUID(smbiosProtocol, uuid);
                 }
                 #if defined(USE_NVRAM_PERSISTENCE) && USE_NVRAM_PERSISTENCE
-                status = EfiSaveSpoofToNvram(uuid, systemSerial, biosSerial, baseboardSerial, baseboardModel, processorSerial);
+                status = EfiSaveSpoofToNvram(uuid, systemSerial, biosSerial, baseboardSerial, baseboardModel, processorSerial, &extended);
                 if (!EFI_ERROR(status)) {
                     Print(L"[NVRAM] New values saved to NVRAM\n");
                 }
                 #endif
                 
                 #if defined(USE_DISK_PERSISTENCE) && USE_DISK_PERSISTENCE
-                status = EfiSaveSpoofToDisk(uuid, systemSerial, biosSerial, baseboardSerial, baseboardModel, processorSerial);
+                status = EfiSaveSpoofToDisk(uuid, systemSerial, biosSerial, baseboardSerial, baseboardModel, processorSerial, &extended);
                 if (!EFI_ERROR(status)) {
                     Print(L"[DISK] New values saved to disk (overridden)\n");
                 }
@@ -676,6 +806,12 @@ UefiMain(
                 Print(L"Baseboard Serial : %s  [new]\n", ValueOrDash(baseboardSerial));
                 Print(L"Baseboard Model  : %s  [static]\n", ValueOrDash(baseboardModel));
                 Print(L"Processor Serial : %s  [new]\n", ValueOrDash(processorSerial));
+                Print(L"Chassis Serial   : %s  [new]\n", ValueOrDash(extended.ChassisSerial));
+                Print(L"Chassis AssetTag : %s  [new]\n", ValueOrDash(extended.ChassisAssetTag));
+                for (i = 0; i < extended.MemoryDeviceCount; i++) {
+                    Print(L"DIMM %d Serial    : %s  [new]\n", i, ValueOrDash(extended.MemoryDevices[i].Serial));
+                    Print(L"DIMM %d Part      : %s  [new]\n", i, ValueOrDash(extended.MemoryDevices[i].PartNumber));
+                }
 
                 Print(L"New values generated and applied!\n");
                 Print(L"\n");

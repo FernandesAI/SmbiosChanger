@@ -24,5 +24,11 @@
 #define SPOOF_BASEBOARD_MODEL   0
 #define SPOOF_PROCESSOR_SERIAL  1
 
+// Stage A: remaining firmware-provided identity types
+#define SPOOF_CHASSIS_SERIAL    1
+#define SPOOF_MEMORY_SERIAL     1
+#define SPOOF_MEMORY_PART       1
+#define SPOOF_BIOS_VENDOR       0
+
 #endif
 
