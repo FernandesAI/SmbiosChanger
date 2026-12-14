@@ -17,6 +17,7 @@ static CHAR16 g_BiosSerial[64] = {0};
 static CHAR16 g_BaseboardSerial[64] = {0};
 static CHAR16 g_BaseboardModel[64] = {0};
 static CHAR16 g_ProcessorSerial[64] = {0};
+static EXTENDED_SPOOF_VALUES g_ExtendedSpoof = {0};
 
 extern VOID RandomText(CHAR8* s, INTN len);
 
@@ -130,7 +131,137 @@ PatchType0(
     IN SMBIOS_STRUCTURE_TABLE* entry
 )
 {
-    (VOID)entry;
+    if (entry == NULL) {
+        PrintLog(L"[FAIL] Entry is NULL\n");
+        return;
+    }
+
+    SMBIOS_STRUCTURE_POINTER_CUSTOM table = FindTableByType(entry, SMBIOS_TYPE_BIOS_INFORMATION, 0);
+
+    if (!table.Raw || !table.Type0) {
+        PrintLog(L"[WARN] Type 0 (BIOS) table not found\n");
+        return;
+    }
+
+    PrintLog(L"[WORK] Patching Type 0 (BIOS) at 0x%016lx...\n", (UINT64)(UINTN)table.Raw);
+
+    if (table.Type0->Vendor != 0) {
+        if (g_ExtendedSpoof.BiosVendor[0] != 0) {
+            EditCustomString(table, &table.Type0->Vendor, g_ExtendedSpoof.BiosVendor);
+        } else {
+            EditRandom(table, &table.Type0->Vendor);
+        }
+    }
+
+    if (table.Type0->BiosVersion != 0) {
+        if (g_ExtendedSpoof.BiosVersion[0] != 0) {
+            EditCustomString(table, &table.Type0->BiosVersion, g_ExtendedSpoof.BiosVersion);
+        } else {
+            EditRandom(table, &table.Type0->BiosVersion);
+        }
+    }
+
+    PrintLog(L"[OK] Type 0 (BIOS) patched successfully\n");
+}
+
+VOID
+PatchType3(
+    IN SMBIOS_STRUCTURE_TABLE* entry
+)
+{
+    if (entry == NULL) {
+        PrintLog(L"[FAIL] Entry is NULL\n");
+        return;
+    }
+
+    SMBIOS_STRUCTURE_POINTER_CUSTOM table = FindTableByType(entry, SMBIOS_TYPE_SYSTEM_ENCLOSURE, 0);
+
+    if (!table.Raw || !table.Type3) {
+        PrintLog(L"[WARN] Type 3 (Chassis) table not found\n");
+        return;
+    }
+
+    PrintLog(L"[WORK] Patching Type 3 (Chassis) at 0x%016lx...\n", (UINT64)(UINTN)table.Raw);
+
+    if (table.Type3->SerialNumber != 0) {
+        if (g_ExtendedSpoof.ChassisSerial[0] != 0) {
+            EditCustomString(table, &table.Type3->SerialNumber, g_ExtendedSpoof.ChassisSerial);
+        } else {
+            EditRandom(table, &table.Type3->SerialNumber);
+        }
+    } else {
+        PrintLog(L"[WARN] Chassis Serial Number field not available\n");
+    }
+
+    if (table.Type3->AssetTagNumber != 0) {
+        if (g_ExtendedSpoof.ChassisAssetTag[0] != 0) {
+            EditCustomString(table, &table.Type3->AssetTagNumber, g_ExtendedSpoof.ChassisAssetTag);
+        } else {
+            EditRandom(table, &table.Type3->AssetTagNumber);
+        }
+    }
+
+    PrintLog(L"[OK] Type 3 (Chassis) patched successfully\n");
+}
+
+VOID
+PatchType17(
+    IN SMBIOS_STRUCTURE_TABLE* entry
+)
+{
+    UINTN index;
+
+    if (entry == NULL) {
+        PrintLog(L"[FAIL] Entry is NULL\n");
+        return;
+    }
+
+    for (index = 0; index < MAX_MEMORY_DEVICES; index++) {
+        SMBIOS_STRUCTURE_POINTER_CUSTOM table = FindTableByType(entry, SMBIOS_TYPE_MEMORY_DEVICE, index);
+
+        if (!table.Raw || !table.Type17) {
+            break;
+        }
+
+        PrintLog(L"[WORK] Patching Type 17 (Memory Device %d) at 0x%016lx...\n", index, (UINT64)(UINTN)table.Raw);
+
+        #if defined(SPOOF_MEMORY_SERIAL) && SPOOF_MEMORY_SERIAL
+        if (table.Type17->SerialNumber != 0) {
+            if (index < g_ExtendedSpoof.MemoryDeviceCount &&
+                g_ExtendedSpoof.MemoryDevices[index].Serial[0] != 0) {
+                EditCustomString(table, &table.Type17->SerialNumber, g_ExtendedSpoof.MemoryDevices[index].Serial);
+            } else {
+                EditRandom(table, &table.Type17->SerialNumber);
+            }
+        }
+        #endif
+
+        #if defined(SPOOF_MEMORY_PART) && SPOOF_MEMORY_PART
+        if (table.Type17->PartNumber != 0) {
+            if (index < g_ExtendedSpoof.MemoryDeviceCount &&
+                g_ExtendedSpoof.MemoryDevices[index].PartNumber[0] != 0) {
+                EditCustomString(table, &table.Type17->PartNumber, g_ExtendedSpoof.MemoryDevices[index].PartNumber);
+            } else {
+                EditRandom(table, &table.Type17->PartNumber);
+            }
+        }
+
+        if (table.Type17->Manufacturer != 0) {
+            if (index < g_ExtendedSpoof.MemoryDeviceCount &&
+                g_ExtendedSpoof.MemoryDevices[index].Manufacturer[0] != 0) {
+                EditCustomString(table, &table.Type17->Manufacturer, g_ExtendedSpoof.MemoryDevices[index].Manufacturer);
+            } else {
+                EditRandom(table, &table.Type17->Manufacturer);
+            }
+        }
+        #endif
+    }
+
+    if (index == 0) {
+        PrintLog(L"[WARN] Type 17 (Memory Device) table not found\n");
+    } else {
+        PrintLog(L"[OK] Type 17 (Memory Device) patched %d instance(s)\n", index);
+    }
 }
 
 VOID
@@ -255,6 +386,15 @@ PatchAll(
     PatchType1(entry);
     PatchType2(entry);
     PatchType4(entry);
+    #if defined(SPOOF_BIOS_VENDOR) && SPOOF_BIOS_VENDOR
+    PatchType0(entry);
+    #endif
+    #if defined(SPOOF_CHASSIS_SERIAL) && SPOOF_CHASSIS_SERIAL
+    PatchType3(entry);
+    #endif
+    #if (defined(SPOOF_MEMORY_SERIAL) && SPOOF_MEMORY_SERIAL) || (defined(SPOOF_MEMORY_PART) && SPOOF_MEMORY_PART)
+    PatchType17(entry);
+    #endif
     PrintLog(L"[OK] Patch sequence completed\n");
 }
 
@@ -327,6 +467,26 @@ SetSpoofedSerials(
 }
 
 VOID
+GetExtendedSpoofValues(
+    OUT EXTENDED_SPOOF_VALUES* Values
+)
+{
+    if (Values != NULL) {
+        CopyMem(Values, &g_ExtendedSpoof, sizeof(g_ExtendedSpoof));
+    }
+}
+
+VOID
+SetExtendedSpoofValues(
+    IN CONST EXTENDED_SPOOF_VALUES* Values
+)
+{
+    if (Values != NULL) {
+        CopyMem(&g_ExtendedSpoof, Values, sizeof(g_ExtendedSpoof));
+    }
+}
+
+VOID
 GenerateAllSpoofedValues(
     VOID
 )
@@ -335,10 +495,22 @@ GenerateAllSpoofedValues(
     EfiGenerateRandomSerial(g_SystemSerial, 64);
     EfiGenerateRandomSerial(g_BiosSerial, 64);
     EfiGenerateRandomSerial(g_BaseboardSerial, 64);
+    EfiGenerateRandomSerial(g_ProcessorSerial, 64);
     
     UINTN i;
     for (i = 0; i < 63 && L"Generic Baseboard"[i] != 0; i++) {
         g_BaseboardModel[i] = L"Generic Baseboard"[i];
     }
     g_BaseboardModel[i] = 0;
+
+    EfiGenerateRandomSerial(g_ExtendedSpoof.ChassisSerial, SPOOF_STRING_LENGTH);
+    EfiGenerateRandomSerial(g_ExtendedSpoof.ChassisAssetTag, SPOOF_STRING_LENGTH);
+    EfiGenerateRandomSerial(g_ExtendedSpoof.BiosVendor, SPOOF_STRING_LENGTH);
+    EfiGenerateRandomSerial(g_ExtendedSpoof.BiosVersion, SPOOF_STRING_LENGTH);
+    g_ExtendedSpoof.MemoryDeviceCount = MAX_MEMORY_DEVICES;
+    for (i = 0; i < MAX_MEMORY_DEVICES; i++) {
+        EfiGenerateRandomSerial(g_ExtendedSpoof.MemoryDevices[i].Serial, SPOOF_STRING_LENGTH);
+        EfiGenerateRandomSerial(g_ExtendedSpoof.MemoryDevices[i].PartNumber, SPOOF_STRING_LENGTH);
+        EfiGenerateRandomSerial(g_ExtendedSpoof.MemoryDevices[i].Manufacturer, SPOOF_STRING_LENGTH);
+    }
 }

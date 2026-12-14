@@ -14,7 +14,13 @@
 #define SMBIOS_TYPE_BASEBOARD_INFORMATION                 2
 #define SMBIOS_TYPE_SYSTEM_ENCLOSURE                      3
 #define SMBIOS_TYPE_PROCESSOR_INFORMATION                 4
+#define SMBIOS_TYPE_MEMORY_DEVICE                        17
 #define SMBIOS_TYPE_END_OF_TABLE                         0x007F
+
+// Maximum number of memory devices (DIMMs) we track/spoof.
+#define MAX_MEMORY_DEVICES      8
+// Maximum length (in CHAR16 units) of a single spoofed SMBIOS string.
+#define SPOOF_STRING_LENGTH     64
 
 // SMBIOS Entry Point Structure (32-bit)
 typedef struct {
@@ -103,6 +109,51 @@ typedef struct {
     // ... more fields (SMBIOS 2.5+)
 } SMBIOS_TYPE4_PROCESSOR_INFO;
 
+// Type 3: System Enclosure
+#pragma pack(push, 1)
+typedef struct {
+    SMBIOS_HEADER  Header;
+    UINT8          Manufacturer;      // String index
+    UINT8          Type;              // Bit 7 = chassis lock
+    UINT8          Version;           // String index
+    UINT8          SerialNumber;      // String index (we modify this)
+    UINT8          AssetTagNumber;    // String index (we modify this)
+    UINT8          BootupState;
+    UINT8          PowerSupplyState;
+    UINT8          ThermalState;
+    UINT8          SecurityStatus;
+    UINT32         OemDefined;
+    UINT8          Height;
+    UINT8          NumberOfPowerCords;
+    UINT8          ContainedElementCount;
+    UINT8          ContainedElementRecordLength;
+    // ... contained elements / SKU number (SMBIOS 2.7+)
+} SMBIOS_TYPE3_SYSTEM_ENCLOSURE;
+
+// Type 17: Memory Device
+typedef struct {
+    SMBIOS_HEADER  Header;
+    UINT16         PhysicalMemoryArrayHandle;
+    UINT16         MemoryErrorInfoHandle;
+    UINT16         TotalWidth;
+    UINT16         DataWidth;
+    UINT16         Size;
+    UINT8          FormFactor;
+    UINT8          DeviceSet;
+    UINT8          DeviceLocator;     // String index
+    UINT8          BankLocator;       // String index
+    UINT8          MemoryType;
+    UINT16         TypeDetail;
+    UINT16         Speed;
+    UINT8          Manufacturer;      // String index (we modify this)
+    UINT8          SerialNumber;      // String index (we modify this)
+    UINT8          AssetTag;          // String index
+    UINT8          PartNumber;        // String index (we modify this)
+    UINT8          Attributes;
+    // ... extended size, configured speed (SMBIOS 2.7+)
+} SMBIOS_TYPE17_MEMORY_DEVICE;
+#pragma pack(pop)
+
 // SMBIOS Structure Pointer (union for type-safe access)
 // Note: Using custom name to avoid conflict with MdePkg's SMBIOS_STRUCTURE_POINTER
 typedef union {
@@ -111,8 +162,26 @@ typedef union {
     SMBIOS_TYPE0_BIOS_INFO*     Type0;
     SMBIOS_TYPE1_SYSTEM_INFO*   Type1;
     SMBIOS_TYPE2_BASEBOARD_INFO* Type2;
+    SMBIOS_TYPE3_SYSTEM_ENCLOSURE* Type3;
     SMBIOS_TYPE4_PROCESSOR_INFO* Type4;
+    SMBIOS_TYPE17_MEMORY_DEVICE* Type17;
 } SMBIOS_STRUCTURE_POINTER_CUSTOM;
+
+// Stage A: additional firmware-provided identity values.
+typedef struct {
+    CHAR16 Serial[SPOOF_STRING_LENGTH];
+    CHAR16 PartNumber[SPOOF_STRING_LENGTH];
+    CHAR16 Manufacturer[SPOOF_STRING_LENGTH];
+} MEMORY_DEVICE_SPOOF;
+
+typedef struct {
+    CHAR16 ChassisSerial[SPOOF_STRING_LENGTH];
+    CHAR16 ChassisAssetTag[SPOOF_STRING_LENGTH];
+    MEMORY_DEVICE_SPOOF MemoryDevices[MAX_MEMORY_DEVICES];
+    UINT32 MemoryDeviceCount;
+    CHAR16 BiosVendor[SPOOF_STRING_LENGTH];
+    CHAR16 BiosVersion[SPOOF_STRING_LENGTH];
+} EXTENDED_SPOOF_VALUES;
 
 // String field type (UINT8 index)
 typedef UINT8 SMBIOS_STRING;
@@ -128,10 +197,10 @@ VOID ReadSmbiosString(SMBIOS_STRUCTURE_POINTER_CUSTOM table, SMBIOS_STRING field
 
 // UUID and persistence functions
 EFI_STATUS EfiModifySmbiosType1UUID(EFI_SMBIOS_PROTOCOL* SmbiosProtocol, UINT8* UUID);
-EFI_STATUS EfiLoadSpoofFromNvram(UINT8* UUID, CHAR16* SystemSerial, CHAR16* BiosSerial, CHAR16* BaseboardSerial, CHAR16* BaseboardModel, CHAR16* ProcessorSerial);
-EFI_STATUS EfiSaveSpoofToNvram(UINT8* UUID, CHAR16* SystemSerial, CHAR16* BiosSerial, CHAR16* BaseboardSerial, CHAR16* BaseboardModel, CHAR16* ProcessorSerial);
-EFI_STATUS EfiLoadSpoofFromDisk(UINT8* UUID, CHAR16* SystemSerial, CHAR16* BiosSerial, CHAR16* BaseboardSerial, CHAR16* BaseboardModel, CHAR16* ProcessorSerial);
-EFI_STATUS EfiSaveSpoofToDisk(UINT8* UUID, CHAR16* SystemSerial, CHAR16* BiosSerial, CHAR16* BaseboardSerial, CHAR16* BaseboardModel, CHAR16* ProcessorSerial);
+EFI_STATUS EfiLoadSpoofFromNvram(UINT8* UUID, CHAR16* SystemSerial, CHAR16* BiosSerial, CHAR16* BaseboardSerial, CHAR16* BaseboardModel, CHAR16* ProcessorSerial, OUT EXTENDED_SPOOF_VALUES* Extended);
+EFI_STATUS EfiSaveSpoofToNvram(UINT8* UUID, CHAR16* SystemSerial, CHAR16* BiosSerial, CHAR16* BaseboardSerial, CHAR16* BaseboardModel, CHAR16* ProcessorSerial, IN EXTENDED_SPOOF_VALUES* Extended);
+EFI_STATUS EfiLoadSpoofFromDisk(UINT8* UUID, CHAR16* SystemSerial, CHAR16* BiosSerial, CHAR16* BaseboardSerial, CHAR16* BaseboardModel, CHAR16* ProcessorSerial, OUT EXTENDED_SPOOF_VALUES* Extended);
+EFI_STATUS EfiSaveSpoofToDisk(UINT8* UUID, CHAR16* SystemSerial, CHAR16* BiosSerial, CHAR16* BaseboardSerial, CHAR16* BaseboardModel, CHAR16* ProcessorSerial, IN EXTENDED_SPOOF_VALUES* Extended);
 VOID EfiGenerateRandomUUID(UINT8* UUID);
 VOID EfiGenerateRandomSerial(CHAR16* Serial, UINTN MaxLength);
 VOID EfiGenerateRandomSerialMatchingFormat(CHAR16* Serial, UINTN MaxLength, CONST CHAR16* OriginalSerial);
