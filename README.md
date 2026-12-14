@@ -47,7 +47,10 @@ This spoofer modifies SMBIOS (System Management BIOS) tables in memory during th
 | **System UUID** | Type 1 | CRITICAL | Unique system identifier - Most important for fingerprinting |
 | **System Serial Number** | Type 1 | CRITICAL | Motherboard/system serial - Very important for tracking |
 | **Baseboard Serial Number** | Type 2 | IMPORTANT | Motherboard serial number - Used for hardware tracking |
+| **Chassis Serial / Asset Tag** | Type 3 | IMPORTANT | Enclosure serial number and asset tag |
 | **Processor Serial Number** | Type 4 | OPTIONAL | CPU serial (if available) - Rarely used for fingerprinting |
+| **Memory Device Serial / Part / Manufacturer** | Type 17 | IMPORTANT | Per-DIMM identity for every memory device |
+| **BIOS Vendor / Version** | Type 0 | OPTIONAL | Behind `SPOOF_BIOS_VENDOR`, disabled by default |
 
 ---
 
@@ -80,7 +83,7 @@ This spoofer operates at the UEFI (Unified Extensible Firmware Interface) level,
 │  1. Power On → UEFI Firmware Initializes                        │
 │  2. UEFI loads SmbiosSpooferV2.efi                              │
 │  3. Spoofer scans memory for SMBIOS Entry Point (_SM_ signature)│
-│  4. Locates SMBIOS tables (Type 1, Type 2, Type 4)              │
+│  4. Locates SMBIOS tables (Type 0,1,2,3,4,17)                  │
 │  5. Patches strings directly in memory                          │
 │  6. Windows Boot Manager loads with spoofed values              │
 │  7. Windows sees modified hardware identifiers                  │
@@ -163,13 +166,20 @@ Stores spoofed values in UEFI firmware NVRAM using UEFI Runtime Services:
 ```
 NVRAM_SPOOF_CONFIG {
     Magic: 0x534D4249 ("SMBI") - Verification signature
-    Version: 5 - Structure version
+    Version: 6 - Structure version (v5 profiles still load and migrate)
     UUID[16] - System UUID
     SystemSerial[64] - System Serial Number
     BiosSerial[64] - BIOS Serial
     BaseboardSerial[64] - Baseboard Serial
     BaseboardModel[64] - Baseboard Model
     ProcessorSerial[64] - Processor Serial
+    ChassisSerial[64] - Chassis Serial (Type 3)
+    ChassisAssetTag[64] - Chassis Asset Tag (Type 3)
+    MemorySerial[N][64] - Per-DIMM serial (Type 17)
+    MemoryPart[N][64] - Per-DIMM part number (Type 17)
+    MemoryManufacturer[N][64] - Per-DIMM manufacturer (Type 17)
+    BiosVendor[64] - BIOS Vendor (Type 0)
+    BiosVersion[64] - BIOS Version (Type 0)
     Checksum - Data integrity check
 }
 ```
@@ -341,6 +351,10 @@ Edit `src/Config.h` to customize behavior:
 #define SPOOF_BASEBOARD_SERIAL  1  // Enable/disable Baseboard Serial spoofing
 #define SPOOF_BASEBOARD_MODEL   0  // Baseboard Model (disabled - keep original)
 #define SPOOF_PROCESSOR_SERIAL  1  // Enable/disable Processor Serial spoofing
+#define SPOOF_CHASSIS_SERIAL    1  // Chassis serial + asset tag (Type 3)
+#define SPOOF_MEMORY_SERIAL     1  // Per-DIMM memory serial (Type 17)
+#define SPOOF_MEMORY_PART       1  // Per-DIMM memory part number (Type 17)
+#define SPOOF_BIOS_VENDOR       0  // BIOS vendor/version (Type 0, disabled by default)
 
 // Persistence options
 // 0 = Disabled, 1 = Enabled
